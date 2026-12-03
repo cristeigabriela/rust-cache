@@ -102,15 +102,9 @@ export class CacheConfig {
     // resulting environment hash.
 
     let hasher = crypto.createHash("sha1");
-    const rustVersions = Array.from(await getRustVersions(cmdFormat));
-    // Doesn't matter how they're sorted, just as long as it's deterministic.
-    rustVersions.sort();
-
+    const rustVersions = (self.keyRust = await getRustVersions(cmdFormat));
     for (const rustVersion of rustVersions) {
-      const { release, host, "commit-hash": commitHash } = rustVersion;
-      const keyRust = `${release} ${host} ${commitHash}`;
-      hasher.update(keyRust);
-      self.keyRust.push(keyRust);
+      hasher.update(rustVersion);
     }
 
     // these prefixes should cover most of the compiler / rust / cargo keys
@@ -173,11 +167,17 @@ export class CacheConfig {
           )),
         );
 
-        const workspaceMembers = await workspace.getWorkspaceMembers(cmdFormat);
+        const { members, workspaceRoot } = await workspace.getWorkspaceMembers(cmdFormat);
 
-        const cargo_manifests = sort_and_uniq(workspaceMembers.map((member) => path.join(member.path, "Cargo.toml")));
+        const cargo_manifests = members.map((member) => path.join(member.path, "Cargo.toml"));
+        // A virtual workspace's root manifest belongs to no member, yet its `[profile]` and `[patch]`
+        // sections apply to every member.
+        const root_manifest = path.join(workspaceRoot, "Cargo.toml");
+        if (await exists(root_manifest)) {
+          cargo_manifests.push(root_manifest);
+        }
 
-        for (const cargo_manifest of cargo_manifests) {
+        for (const cargo_manifest of sort_and_uniq(cargo_manifests)) {
           try {
             const content = await fs.readFile(cargo_manifest, { encoding: "utf8" });
             // Use any since TomlPrimitive is not exposed
@@ -190,12 +190,17 @@ export class CacheConfig {
               }
             }
 
-            for (const prefix of ["", "build-", "dev-"]) {
-              const section_name = `${prefix}dependencies`;
-              if (!(section_name in parsed)) {
+            const workspace_table = parsed.workspace ?? {};
+            if ("package" in workspace_table && "version" in workspace_table.package) {
+              workspace_table.package["version"] = "0.0.0";
+            }
+
+            const dependency_tables = ["", "build-", "dev-"].map((prefix) => parsed[`${prefix}dependencies`]);
+            dependency_tables.push(workspace_table.dependencies);
+            for (const deps of dependency_tables) {
+              if (deps === undefined) {
                 continue;
               }
-              const deps = parsed[section_name];
 
               for (const key of Object.keys(deps)) {
                 const dep = deps[key];
@@ -223,7 +228,7 @@ export class CacheConfig {
           }
         }
 
-        const cargo_lock = path.join(workspace.root, "Cargo.lock");
+        const cargo_lock = path.join(workspaceRoot, "Cargo.lock");
         if (await exists(cargo_lock)) {
           try {
             const content = await fs.readFile(cargo_lock, { encoding: "utf8" });
@@ -392,14 +397,9 @@ export async function getCargoBins(): Promise<Set<string>> {
 
   return bins;
 }
-interface RustVersion {
-  host: string;
-  release: string;
-  "commit-hash": string;
-}
 
-async function getRustVersions(cmdFormat: string): Promise<Set<RustVersion>> {
-  const versions = new Set<RustVersion>();
+async function getRustVersions(cmdFormat: string): Promise<Array<string>> {
+  const versions = new Set<string>();
 
   versions.add(parseRustVersion(await getCmdOutput(cmdFormat, "rustc -vV")));
 
@@ -407,7 +407,7 @@ async function getRustVersions(cmdFormat: string): Promise<Set<RustVersion>> {
     try {
       return await getCmdOutput(cmdFormat, "rustup toolchain list --quiet");
     } catch (e) {
-      core.warning(`Error running rustup toolchain list, falling back to default toolchain only: ${e}`);
+      core.info(`Error running rustup toolchain list, falling back to default toolchain only: ${e}`);
       return undefined;
     }
   })();
@@ -420,16 +420,25 @@ async function getRustVersions(cmdFormat: string): Promise<Set<RustVersion>> {
       versions.add(parseRustVersion(await getCmdOutput(cmdFormat, `rustup run ${toolchain} rustc -vV`)));
     }
   }
-  return versions;
+  const rustVersions = Array.from(versions);
+  // Doesn't matter how they're sorted, just as long as it's deterministic.
+  rustVersions.sort();
+  return rustVersions;
 }
 
-function parseRustVersion(stdout: string): RustVersion {
+interface RustVersion {
+  host: string;
+  release: string;
+  "commit-hash": string;
+}
+function parseRustVersion(stdout: string): string {
   const splits = stdout
     .split(/[\n\r]+/)
     .filter(Boolean)
     .map((s) => s.split(":").map((s) => s.trim()))
     .filter((s) => s.length === 2);
-  return Object.fromEntries(splits);
+  const { release, host, "commit-hash": commitHash } = Object.fromEntries(splits) as RustVersion;
+  return `${release} ${host} ${commitHash}`;
 }
 
 async function globFiles(pattern: string): Promise<string[]> {

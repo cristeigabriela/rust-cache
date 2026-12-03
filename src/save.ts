@@ -1,5 +1,6 @@
 import * as core from "@actions/core";
-import * as exec from "@actions/exec";
+import { execFile } from "child_process";
+import { promisify } from "util";
 
 import { cleanBin, cleanGit, cleanRegistry, cleanTargetDir } from "./cleanup.js";
 import { CacheConfig, isCacheUpToDate } from "./config.js";
@@ -41,8 +42,8 @@ async function run() {
     for (const workspace of config.workspaces) {
       const packages = await workspace.getPackagesOutsideWorkspaceRoot(config.cmdFormat);
       if (workspaceCrates === "true") {
-        const wsMembers = await workspace.getWorkspaceMembers(config.cmdFormat);
-        packages.push(...wsMembers);
+        const { members } = await workspace.getWorkspaceMembers(config.cmdFormat);
+        packages.push(...members);
       }
       allPackages.push(...packages);
       try {
@@ -94,6 +95,6 @@ async function macOsWorkaround() {
   try {
     // Workaround for https://github.com/actions/cache/issues/403
     // Also see https://github.com/rust-lang/cargo/issues/8603
-    await exec.exec("sudo", ["/usr/sbin/purge"], { silent: true });
+    await promisify(execFile)("sudo", ["/usr/sbin/purge"]);
   } catch {}
 }

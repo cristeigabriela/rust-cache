@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.9.3
+
+- Fix timestamp based pruning
+- Add missing `await`s
+- Do not emit warning on missing `rustup`
+
+## 2.9.2
+
+- Fix `credentials.toml` cleanup
+- Improvements to cleanup, preserving more valid targets
+- Improvements to `cargo install` handling
+- Correctly sort/dedupe Rust versions
+
 ## 2.9.1
 
 - Fix regression in hash calculation
