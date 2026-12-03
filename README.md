@@ -76,6 +76,15 @@ sensible defaults.
     # default: "false"
     cache-workspace-crates: ""
 
+    # Determines whether build artifacts older than one week are deleted from
+    # the restored `target` directories on a partial cache hit, i.e. when only
+    # the key's prefix matched, for example after a `Cargo.lock` change.
+    # Cargo doesn't touch artifacts it doesn't rebuild, so once the cached
+    # dependencies are a week old, this deletes all of them and they get rebuilt.
+    # Set it to `false` to keep them.
+    # default: "true"
+    prune-old-artifacts: ""
+
     # Determines whether the cache should be saved.
     # If `false`, the cache is only restored.
     # Useful for jobs where the matrix is additive e.g. additional Cargo features,
@@ -159,7 +168,8 @@ Before being persisted, the cache is cleaned of:
 - Dependencies that are no longer used.
 - Anything that is not a dependency.
 - Incremental build artifacts.
-- Any build artifacts with an `mtime` older than one week.
+- Any build artifacts with an `mtime` older than one week, after a partial cache
+  hit, unless `prune-old-artifacts` is `"false"`.
 
 In particular, the workspace crates themselves are not cached since doing so is
 [generally not effective](https://github.com/Swatinem/rust-cache/issues/37#issuecomment-944697938).

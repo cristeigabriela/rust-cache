@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a `prune-old-artifacts` input to keep build artifacts older than one week on a partial cache hit
+
 ## 2.9.3
 
 - Fix timestamp based pruning

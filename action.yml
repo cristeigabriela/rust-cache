@@ -44,6 +44,10 @@ inputs:
     description: "Similar to cache-all-crates. If `true` the workspace crates will be cached."
     required: false
     default: "false"
+  prune-old-artifacts:
+    description: "Determines whether, on a partial cache hit, build artifacts older than one week are deleted from the restored `target` directories. Defaults to true."
+    required: false
+    default: "true"
   save-if:
     description: "Determiners whether the cache should be saved. If `false`, the cache is only restored."
     required: false

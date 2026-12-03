@@ -52,6 +52,7 @@ async function run() {
             cacheOnFailure = "false";
         }
         var lookupOnly = getInput("lookup-only").toLowerCase() === "true";
+        var pruneOldArtifacts = (getInput("prune-old-artifacts").toLowerCase() || "true") === "true";
         exportVariable("CACHE_ON_FAILURE", cacheOnFailure);
         exportVariable("CARGO_INCREMENTAL", 0);
         const config = await CacheConfig.new();
@@ -72,11 +73,17 @@ async function run() {
             info(`${lookupOnly ? "Found" : "Restored from"} cache key "${restoreKey}" full match: ${match}.`);
             if (!match) {
                 // pre-clean the target directory on cache mismatch
-                for (const workspace of config.workspaces) {
-                    try {
-                        await cleanTargetDir(workspace.target, [], true);
+                if (pruneOldArtifacts) {
+                    for (const workspace of config.workspaces) {
+                        try {
+                            await cleanTargetDir(workspace.target, [], true);
+                        }
+                        catch { }
                     }
-                    catch { }
+                }
+                else {
+                    // NOTE: skip the call rather than pass `false`: with no packages to keep, that deletes every artifact.
+                    info(`Keeping build artifacts older than one week (prune-old-artifacts: false).`);
                 }
                 // We restored the cache but it is not a full match.
                 config.saveState();
