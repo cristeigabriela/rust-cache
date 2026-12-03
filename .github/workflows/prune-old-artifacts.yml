@@ -1,0 +1,121 @@
+name: prune-old-artifacts
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions: {}
+
+jobs:
+  seed:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.99.1 uses Cargo's old `target/` layout, and stable (1.100 or later) the new build-dir one.
+        toolchain: ["1.99.1", stable]
+
+    name: Save a cache whose artifacts are 10 days old (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+
+      # Keyed by run only, so re-running a failed `partial-hit` job still finds this cache.
+      - uses: ./
+        with:
+          workspaces: tests
+          prefix-key: v0-prune-test-${{ github.run_id }}
+          shared-key: prune-test-${{ matrix.toolchain }}
+
+      - name: Build
+        shell: bash
+        run: |
+          cargo build 2>&1 | tee build.log
+          echo "Dependencies compiled: $(grep '^ *Compiling ' build.log | grep -cvF "($GITHUB_WORKSPACE/" || true)"
+        working-directory: tests
+
+      # Every file gets the same time, as in a cache built 10 days ago: a file even a few ms newer
+      # than its dependents makes Cargo rebuild them. The post step saves the cache, and `tar` keeps
+      # these mtimes.
+      - name: Age every build artifact by 10 days
+        run: |
+          ten_days_ago=$(date -d "10 days ago" "+%Y-%m-%d %H:%M:%S")
+          find target/debug -exec touch -h -d "$ten_days_ago" {} +
+        working-directory: tests
+
+  partial-hit:
+    needs: seed
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.99.1", stable]
+        prune-old-artifacts: ["true", "false"]
+
+    name: Restore a partial hit with prune-old-artifacts ${{ matrix.prune-old-artifacts }} (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+
+      # Changes only the manifest part of the key, so the restore is a partial hit.
+      - name: Change the manifest
+        run: printf '\n[package.metadata.prune-test]\nchanged = true\n' >> Cargo.toml
+        working-directory: tests
+
+      - uses: ./
+        with:
+          workspaces: tests
+          prefix-key: v0-prune-test-${{ github.run_id }}
+          shared-key: prune-test-${{ matrix.toolchain }}
+          save-if: "false"
+          prune-old-artifacts: ${{ matrix.prune-old-artifacts }}
+
+      - name: Check which dependencies were kept and rebuilt
+        env:
+          PRUNE_OLD_ARTIFACTS: ${{ matrix.prune-old-artifacts }}
+        # `bash` adds `pipefail`, so a failed `cargo build` fails the step despite the `tee`.
+        shell: bash
+        run: |
+          # A miss would pass the checks below with nothing restored.
+          if [ ! -d target/debug ]; then
+            echo "::error::Nothing was restored. The runner image may differ from the seed job's, which changes the key."
+            exit 1
+          fi
+
+          kept=$(find target/debug -mindepth 2 -maxdepth 2 | wc -l)
+          echo "Artifacts in target/debug after the restore: $kept"
+
+          # `-v` prints a `Fresh` line for each crate Cargo reuses, and a `Dirty` line saying why it
+          # rebuilds one. Workspace crates are always rebuilt: the cache doesn't keep them.
+          cargo build -v 2>&1 | tee build.log
+          deps_compiled=$(grep '^ *Compiling ' build.log | grep -cvF "($GITHUB_WORKSPACE/" || true)
+          deps_fresh=$(grep '^ *Fresh ' build.log | grep -cvF "($GITHUB_WORKSPACE/" || true)
+          echo "Dependencies compiled: $deps_compiled"
+          echo "Dependencies reused: $deps_fresh"
+
+          if [ "$PRUNE_OLD_ARTIFACTS" = "true" ]; then
+            # Every restored artifact is 10 days old, so pruning deletes all of them.
+            test "$kept" -eq 0
+            test "$deps_compiled" -gt 0
+          else
+            test "$kept" -gt 0
+            if [ "$deps_compiled" -ne 0 ]; then
+              echo "::error::$deps_compiled dependencies were rebuilt. Why Cargo rebuilt them:"
+              grep '^ *Dirty ' build.log || true
+              exit 1
+            fi
+            test "$deps_fresh" -gt 0
+          fi
+        working-directory: tests
